@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>灵画师 · 弹幕乱舞</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #0a0a1a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  overflow: hidden;
+  touch-action: none;
+}
+
+#game-wrap {
+  position: relative;
+  width: 480px;
+  height: 700px;
+}
+
+canvas {
+  display: block;
+  border-radius: 12px;
+  box-shadow: 0 0 40px rgba(180, 120, 255, 0.5);
+}
+
+/* HUD */
+#hud {
+  position: absolute;
+  top: 10px;
+  left: 0; right: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 16px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.hud-item {
+  color: #fff;
+  font-size: 14px;
+  background: rgba(0,0,0,0.45);
+  padding: 4px 12px;
+  border-radius: 20px;
+  backdrop-filter: blur(4px);
+}
+
+.hud-hp { display: flex; gap: 4px; align-items: center; }
+.hp-heart { font-size: 16px; }
+
+/* 弹幕密度提示 */
+#stage-bar {
+  position: absolute;
+  top: 50px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #f7b731;
+  font-size: 13px;
+  background: rgba(0,0,0,0.5);
+  padding: 3px 14px;
+  border-radius: 14px;
+  pointer-events: none;
+  z-index: 10;
+  opacity: 0;
+  transition: opacity 0.5s;
+}
+
+/* 叠加层（开始/游戏结束/暂停） */
+#overlay {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  background: rgba(10, 8, 30, 0.82);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  z-index: 20;
+  backdrop-filter: blur(6px);
+}
+
+#overlay h1 {
+  font-size: 32px;
+  color: #e8c3ff;
+  text-shadow: 0 0 20px #a55fff;
+  letter-spacing: 4px;
+}
+
+#overlay .sub {
+  color: #aaa;
+  font-size: 14px;
+  text-align: center;
+  line-height: 1.8;
+  max-width: 320px;
+}
+
+#overlay .score-big {
+  color: #f7b731;
+  font-size: 28px;
+  font-weight: bold;
+}
+
+.btn-start {
+  margin-top: 8px;
+  padding: 12px 36px;
+  border: none;
+  border-radius: 28px;
+  background: linear-gradient(135deg, #a55fff, #6c3fff);
+  color: #fff;
+  font-size: 17px;
+  font-weight: bold;
+  cursor: pointer;
+  box-shadow: 0 4px 20px rgba(165, 95, 255, 0.5);
+  transition: transform 0.1s;
+}
+.btn-start:active { transform: scale(0.95); }
+
+/* 移动端虚拟摇杆区 */
+#touch-hint {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: rgba(255,255,255,0.35);
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 10;
+}
+</style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="c" width="480" height="700"></canvas>
+
+  <div id="hud">
+    <div class="hud-item hud-hp" id="hp-display">❤️❤️❤️</div>
+    <div class="hud-item" id="score-display">得分: 0</div>
+    <div class="hud-item" id="time-display">00:00</div>
+  </div>
+
+  <div id="stage-bar">⚡ 弹幕强化！</div>
+
+  <div id="overlay">
+    <h1>灵画师</h1>
+    <div class="sub">躲避弹幕，生存到最后！<br>鼠标/触屏控制移动，自动收集画笔能量</div>
+    <button class="btn-start" id="btn-start">开始游戏</button>
+    <div class="sub" style="font-size:12px;color:#666">WASD / 方向键 也可操控</div>
+  </div>
+
+  <div id="touch-hint">触屏拖动控制灵画师</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 480, H = 700;
+
+// ─────────────────────────────────────────
+// 资源：用 Canvas 绘制所有图形，无需外部图片
+// ─────────────────────────────────────────
+
+// 灵画师精灵（用canvas离屏绘制）
+function drawLinghuashi(cx, cy, size, angle=0, glow=false) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  if (glow) {
+    ctx.shadowColor = '#c8a0ff';
+    ctx.shadowBlur = 20;
+  }
+
+  // 身体：渐变长袍
+  const bodyGrad = ctx.createRadialGradient(0, 0, 2, 0, 4, size * 0.9);
+  bodyGrad.addColorStop(0, '#d4aaff');
+  bodyGrad.addColorStop(0.6, '#8844cc');
+  bodyGrad.addColorStop(1, '#441188');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.moveTo(-size*0.35, -size*0.5);
+  ctx.lineTo(-size*0.45, size*0.55);
+  ctx.lineTo(0, size*0.7);
+  ctx.lineTo(size*0.45, size*0.55);
+  ctx.lineTo(size*0.35, -size*0.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // 头部
+  ctx.fillStyle = '#fde8c8';
+  ctx.beginPath();
+  ctx.arc(0, -size*0.55, size*0.28, 0, Math.PI*2);
+  ctx.fill();
+
+  // 发饰（白色发带）
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-size*0.3, -size*0.55);
+  ctx.lineTo(size*0.3, -size*0.55);
+  ctx.stroke();
+
+  // 画笔（右手）
+  ctx.strokeStyle = '#f7e08a';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(size*0.3, -size*0.2);
+  ctx.lineTo(size*0.6, -size*0.7);
+  ctx.stroke();
+  ctx.fillStyle = '#f7e08a';
+  ctx.beginPath();
+  ctx.arc(size*0.6, -size*0.7, 4, 0, Math.PI*2);
+  ctx.fill();
+
+  // 法阵光环
+  ctx.strokeStyle = 'rgba(200,160,255,0.5)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, size*0.55, 0, Math.PI*2);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// 子弹形状库
+function drawBullet(x, y, r, type, color, angle=0) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = color;
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 0.5;
+
+  switch(type) {
+    case 'circle':
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI*2);
+      ctx.fill();
+      ctx.stroke();
+      break;
+    case 'rice': // 米粒形
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r*0.6, r*1.8, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.stroke();
+      break;
+    case 'star':
+      ctx.rotate(angle);
+      ctx.beginPath();
+      for(let i=0;i<5;i++) {
+        const a = (i*4*Math.PI/5) - Math.PI/2;
+        const b = (i*4*Math.PI/5 + Math.PI/5) - Math.PI/2;
+        ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r);
+        ctx.lineTo(Math.cos(b)*r*0.4, Math.sin(b)*r*0.4);
+      }
+      ctx.closePath();
+      ctx.fill();
+      break;
+    case 'kunai': // 苦无形
+      ctx.rotate(angle + Math.PI/2);
+      ctx.beginPath();
+      ctx.moveTo(0, -r*2);
+      ctx.lineTo(r*0.5, 0);
+      ctx.lineTo(0, r*0.5);
+      ctx.lineTo(-r*0.5, 0);
+      ctx.closePath();
+      ctx.fill();
+      break;
+  }
+  ctx.restore();
+}
+
+// ─────────────────────────────────────────
+// 游戏状态
+// ─────────────────────────────────────────
+let game = {};
+
+function initGame() {
+  game = {
+    running: false,
+    over: false,
+    paused: false,
+    score: 0,
+    time: 0,          // 秒
+    frame: 0,
+    stage: 1,         // 难度阶段 1-5
+    player: {
+      x: W/2, y: H*0.75,
+      r: 8,             // 碰撞半径（弹幕游戏故意设小）
+      displayR: 24,     // 显示半径
+      hp: 3,
+      maxHp: 3,
+      invincible: 0,    // 无敌帧
+      speed: 3.2,
+      angle: 0,
+    },
+    bullets: [],
+    particles: [],    // 特效粒子
+    pickups: [],      // 画笔拾取物
+    energy: 0,        // 画笔能量 0-100
+    boss: null,
+    bossHp: 0,
+    spellActive: false,
+    spellTimer: 0,
+    lastBossSpawn: 0,
+    framesSinceLastBullet: 0,
+    mouseX: W/2, mouseY: H*0.75,
+    keys: {},
+    touchActive: false,
+    touchX: W/2, touchY: H*0.75,
+  };
+}
+
+// ─────────────────────────────────────────
+// 弹幕生成器
+// ─────────────────────────────────────────
+const BULLET_COLORS = ['#ff4466','#ff88aa','#ff6644','#ffcc44','#44ffcc','#44aaff','#cc88ff','#ff44ff'];
+
+function spawnBullet(x, y, vx, vy, r, type, color) {
+  game.bullets.push({ x, y, vx, vy, r, type, color, angle: Math.atan2(vy, vx), age: 0 });
+}
+
+function spawnWave() {
+  const f = game.frame;
+  const s = game.stage;
+  const px = game.player.x, py = game.player.y;
+
+  // 随难度增加弹幕种类和密度
+  const roll = Math.random();
+
+  // ── 圆形散弹 ──
+  if (f % (Math.max(5, 30 - s*4)) === 0) {
+    const n = 8 + s * 4;
+    const ox = Math.random() * W;
+    const oy = -20;
+    const spd = 1.5 + s * 0.3;
+    const color = BULLET_COLORS[Math.floor(Math.random()*BULLET_COLORS.length)];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      spawnBullet(ox, oy, Math.cos(a)*spd, Math.sin(a)*spd, 5, 'circle', color);
+    }
+  }
+
+  // ── 雨状直落 ──
+  if (f % Math.max(3, 18 - s*2) === 0) {
+    const x = Math.random() * W;
+    const spd = 2 + s * 0.5 + Math.random();
+    const color = BULLET_COLORS[Math.floor(Math.random()*BULLET_COLORS.length)];
+    spawnBullet(x, -10, 0, spd, 4 + Math.random()*3, 'rice', color);
+  }
+
+  // ── 瞄准弹 ──
+  if (f % Math.max(8, 45 - s*5) === 0) {
+    const ox = Math.random() * W;
+    const oy = Math.random() * 100;
+    const dx = px - ox, dy = py - oy;
+    const dist = Math.sqrt(dx*dx+dy*dy) || 1;
+    const spd = 2.5 + s * 0.4;
+    spawnBullet(ox, oy, dx/dist*spd, dy/dist*spd, 6, 'kunai', '#ff6644');
+  }
+
+  // ── 螺旋弹（高阶段）──
+  if (s >= 2 && f % 3 === 0) {
+    const cx = W/2, cy = -30;
+    const a = (f * 0.12) % (Math.PI*2);
+    const arms = 2 + Math.floor(s/2);
+    for (let i = 0; i < arms; i++) {
+      const aa = a + (i / arms) * Math.PI * 2;
+      spawnBullet(cx, cy, Math.cos(aa)*2.5, Math.sin(aa)*2.5+1, 5, 'circle', '#cc88ff');
+    }
+  }
+
+  // ── 星型散射（高阶段）──
+  if (s >= 3 && f % Math.max(10, 40-s*5) === 0) {
+    const ox = Math.random() * W;
+    const n = 5 + s;
+    for (let i = 0; i < n; i++) {
+      const a = (i/n)*Math.PI*2 + Math.random()*0.3;
+      const spd = 2 + Math.random() * 2;
+      spawnBullet(ox, 0, Math.cos(a)*spd, Math.abs(Math.sin(a))*spd+0.5, 7, 'star', '#ffcc44');
+    }
+  }
+
+  // ── Boss 弹幕 ──
+  if (game.boss) {
+    const b = game.boss;
+    if (f % Math.max(2, 8 - s) === 0) {
+      const dx = px - b.x, dy = py - b.y;
+      const dist = Math.sqrt(dx*dx+dy*dy)||1;
+      const spd = 3 + s*0.3;
+      const spread = 3;
+      for (let i = -spread; i <= spread; i++) {
+        const a = Math.atan2(dy,dx) + i * 0.15;
+        spawnBullet(b.x, b.y, Math.cos(a)*spd, Math.sin(a)*spd, 5, 'rice', '#ff4466');
+      }
+    }
+    if (f % 25 === 0) {
+      const n = 16;
+      for (let i = 0; i < n; i++) {
+        const a = (i/n)*Math.PI*2 + f*0.05;
+        spawnBullet(b.x, b.y, Math.cos(a)*2.5, Math.sin(a)*2.5, 4, 'circle', '#ff88aa');
+      }
+    }
+  }
+}
+
+// ─────────────────────────────────────────
+// 拾取物
+// ─────────────────────────────────────────
+function spawnPickup() {
+  if (Math.random() < 0.008) {
+    game.pickups.push({
+      x: Math.random()*(W-60)+30,
+      y: -20,
+      vy: 1.2,
+      r: 10,
+      type: Math.random() < 0.7 ? 'energy' : 'hp',
+      age: 0,
+    });
+  }
+}
+
+// ─────────────────────────────────────────
+// Boss
+// ─────────────────────────────────────────
+function spawnBoss() {
+  game.bossHp = 60 + game.stage * 30;
+  game.boss = {
+    x: W/2, y: 100,
+    vx: 1.5, vy: 0,
+    r: 36,
+    maxHp: game.bossHp,
+    phase: 0,
+    angle: 0,
+  };
+  showStageMsg('⚠️ BOSS 出现！');
+}
+
+function updateBoss() {
+  const b = game.boss;
+  b.angle += 0.02;
+  b.x += b.vx;
+  b.y = 90 + Math.sin(b.angle * 0.7) * 40;
+  if (b.x < 60 || b.x > W-60) b.vx *= -1;
+}
+
+function drawBoss() {
+  const b = game.boss;
+  ctx.save();
+  ctx.translate(b.x, b.y);
+
+  // 发光
+  ctx.shadowColor = '#ff3366';
+  ctx.shadowBlur = 30;
+
+  // 身体：魔法阵
+  const n = 6;
+  ctx.strokeStyle = '#ff3366';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const a = (i/n)*Math.PI*2 + b.angle;
+    const r = b.r;
+    i === 0 ? ctx.moveTo(Math.cos(a)*r, Math.sin(a)*r) : ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r);
+  }
+  ctx.closePath();
+  ctx.stroke();
+
+  // 内圆
+  const grad = ctx.createRadialGradient(0,0,5,0,0,b.r*0.8);
+  grad.addColorStop(0, '#ff6688');
+  grad.addColorStop(0.5, '#991133');
+  grad.addColorStop(1, '#440022');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, b.r*0.75, 0, Math.PI*2);
+  ctx.fill();
+
+  // 眼睛
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(-10, -5, 8, 0, Math.PI*2);
+  ctx.arc(10, -5, 8, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#ff0033';
+  ctx.beginPath();
+  ctx.arc(-10+Math.cos(b.angle*2)*3, -5+Math.sin(b.angle*2)*3, 4, 0, Math.PI*2);
+  ctx.arc(10+Math.cos(b.angle*2)*3, -5+Math.sin(b.angle*2)*3, 4, 0, Math.PI*2);
+  ctx.fill();
+
+  // HP条
+  const bw = 80, bh = 8;
+  ctx.fillStyle = '#330011';
+  ctx.fillRect(-bw/2, b.r+10, bw, bh);
+  ctx.fillStyle = '#ff3366';
+  ctx.fillRect(-bw/2, b.r+10, bw*(game.bossHp/b.maxHp), bh);
+  ctx.strokeStyle = '#ff88aa';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-bw/2, b.r+10, bw, bh);
+
+  ctx.restore();
+}
+
+// ─────────────────────────────────────────
+// 画笔技能（清屏）
+// ─────────────────────────────────────────
+function activateSpell() {
+  if (game.energy < 100 || game.spellActive) return;
+  game.energy = 0;
+  game.spellActive = true;
+  game.spellTimer = 120; // 2秒
+  // 消灭所有子弹，加分
+  game.score += game.bullets.length * 2;
+  for (const b of game.bullets) spawnParticles(b.x, b.y, b.color, 3);
+  game.bullets = [];
+  showStageMsg('✨ 画笔神技！');
+}
+
+// ─────────────────────────────────────────
+// 粒子
+// ─────────────────────────────────────────
+function spawnParticles(x, y, color, n=8) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random()*Math.PI*2;
+    const spd = 1 + Math.random()*3;
+    game.particles.push({
+      x, y, vx: Math.cos(a)*spd, vy: Math.sin(a)*spd,
+      color, r: 2+Math.random()*3, life: 30+Math.random()*20, maxLife: 50
+    });
+  }
+}
+
+// ─────────────────────────────────────────
+// 背景
+// ─────────────────────────────────────────
+const bgStars = [];
+for (let i = 0; i < 120; i++) {
+  bgStars.push({ x: Math.random()*W, y: Math.random()*H, r: Math.random()*1.5+0.3, spd: 0.2+Math.random()*0.5, bright: Math.random() });
+}
+
+function drawBg() {
+  // 深紫背景
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0a0520');
+  bg.addColorStop(1, '#120825');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // 流动星星
+  for (const s of bgStars) {
+    s.y += s.spd;
+    if (s.y > H) { s.y = 0; s.x = Math.random()*W; }
+    ctx.fillStyle = `rgba(255,255,255,${0.3 + s.bright*0.5 + Math.sin(game.frame*0.05+s.x)*0.2})`;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // 画卷边框装饰
+  ctx.strokeStyle = 'rgba(180,120,255,0.15)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(8, 8, W-16, H-16);
+  ctx.strokeStyle = 'rgba(180,120,255,0.08)';
+  ctx.strokeRect(14, 14, W-28, H-28);
+
+  // 技能充能光效
+  if (game.spellActive) {
+    const alpha = game.spellTimer / 120;
+    ctx.fillStyle = `rgba(200,160,255,${alpha*0.15})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ─────────────────────────────────────────
+// 更新逻辑
+// ─────────────────────────────────────────
+function update() {
+  if (!game.running || game.over || game.paused) return;
+  game.frame++;
+  game.time = Math.floor(game.frame / 60);
+  game.score += 1;
+
+  // 阶段升级
+  const newStage = Math.min(5, 1 + Math.floor(game.time / 30));
+  if (newStage > game.stage) {
+    game.stage = newStage;
+    showStageMsg(`🌀 阶段 ${game.stage} — 弹幕强化！`);
+  }
+
+  // Boss 生成
+  if (!game.boss && game.time > 20 && game.frame - game.lastBossSpawn > 1800) {
+    spawnBoss();
+    game.lastBossSpawn = game.frame;
+  }
+
+  // 玩家移动
+  const p = game.player;
+  let dx = 0, dy = 0;
+
+  if (game.keys['ArrowLeft'] || game.keys['a'] || game.keys['A']) dx -= 1;
+  if (game.keys['ArrowRight']|| game.keys['d'] || game.keys['D']) dx += 1;
+  if (game.keys['ArrowUp']   || game.keys['w'] || game.keys['W']) dy -= 1;
+  if (game.keys['ArrowDown'] || game.keys['s'] || game.keys['S']) dy += 1;
+
+  // 鼠标/触控跟随
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width, scaleY = H / rect.height;
+
+  if (!game.keys['ArrowLeft'] && !game.keys['ArrowRight'] && !game.keys['ArrowUp'] && !game.keys['ArrowDown']) {
+    const tx = game.touchActive ? game.touchX : game.mouseX;
+    const ty = game.touchActive ? game.touchY : game.mouseY;
+    const ddx = tx - p.x, ddy = ty - p.y;
+    const dist = Math.sqrt(ddx*ddx+ddy*ddy);
+    if (dist > 4) {
+      dx = ddx/dist;
+      dy = ddy/dist;
+    }
+  }
+
+  // 归一化
+  const dlen = Math.sqrt(dx*dx+dy*dy) || 1;
+  p.x = Math.max(p.displayR, Math.min(W-p.displayR, p.x + dx/dlen * p.speed));
+  p.y = Math.max(p.displayR, Math.min(H-p.displayR, p.y + dy/dlen * p.speed));
+  p.angle = Math.sin(game.frame * 0.03) * 0.08;
+
+  if (p.invincible > 0) p.invincible--;
+
+  // 技能倒计时
+  if (game.spellActive) {
+    game.spellTimer--;
+    if (game.spellTimer <= 0) game.spellActive = false;
+  }
+
+  // 生成弹幕
+  spawnWave();
+  spawnPickup();
+
+  // 更新子弹
+  game.bullets = game.bullets.filter(b => {
+    b.x += b.vx; b.y += b.vy; b.age++;
+    b.angle = Math.atan2(b.vy, b.vx);
+    return b.y < H+30 && b.y > -30 && b.x > -30 && b.x < W+30;
+  });
+
+  // 碰撞检测（子弹 vs 玩家）
+  if (p.invincible === 0 && !game.spellActive) {
+    for (const b of game.bullets) {
+      const dx2 = b.x - p.x, dy2 = b.y - p.y;
+      if (Math.sqrt(dx2*dx2+dy2*dy2) < p.r + b.r * 0.6) {
+        // 命中
+        p.hp--;
+        p.invincible = 120;
+        spawnParticles(p.x, p.y, '#ff4466', 12);
+        game.bullets = game.bullets.filter(bb => bb !== b);
+        if (p.hp <= 0) { gameOver(); return; }
+        break;
+      }
+    }
+  }
+
+  // 更新拾取物
+  game.pickups = game.pickups.filter(pk => {
+    pk.y += pk.vy; pk.age++;
+    if (pk.y > H+20) return false;
+    const dx2 = pk.x - p.x, dy2 = pk.y - p.y;
+    if (Math.sqrt(dx2*dx2+dy2*dy2) < p.displayR + pk.r) {
+      if (pk.type === 'energy') {
+        game.energy = Math.min(100, game.energy + 25);
+        spawnParticles(pk.x, pk.y, '#c8a0ff', 6);
+        game.score += 50;
+      } else if (pk.type === 'hp' && p.hp < p.maxHp) {
+        p.hp++;
+        spawnParticles(pk.x, pk.y, '#ff8888', 6);
+      }
+      return false;
+    }
+    return true;
+  });
+
+  // Boss 碰撞
+  if (game.boss) {
+    updateBoss();
+    const b = game.boss;
+    // 玩家碰Boss
+    if (p.invincible === 0) {
+      const dx2 = b.x - p.x, dy2 = b.y - p.y;
+      if (Math.sqrt(dx2*dx2+dy2*dy2) < p.r + b.r) {
+        p.hp--;
+        p.invincible = 120;
+        if (p.hp <= 0) { gameOver(); return; }
+      }
+    }
+  }
+
+  // 更新粒子
+  game.particles = game.particles.filter(pk => {
+    pk.x += pk.vx; pk.y += pk.vy;
+    pk.vx *= 0.95; pk.vy *= 0.95;
+    pk.life--;
+    return pk.life > 0;
+  });
+
+  // 能量自动充能
+  if (game.frame % 180 === 0 && game.energy < 100) game.energy = Math.min(100, game.energy + 5);
+
+  updateHUD();
+}
+
+// ─────────────────────────────────────────
+// 绘制
+// ─────────────────────────────────────────
+function draw() {
+  drawBg();
+
+  // 绘制拾取物
+  for (const pk of game.pickups) {
+    const pulse = 0.8 + Math.sin(pk.age * 0.1) * 0.2;
+    ctx.save();
+    ctx.shadowColor = pk.type === 'energy' ? '#c8a0ff' : '#ff8888';
+    ctx.shadowBlur = 14;
+    ctx.strokeStyle = pk.type === 'energy' ? '#c8a0ff' : '#ff8888';
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = pulse;
+    ctx.beginPath();
+    ctx.arc(pk.x, pk.y, pk.r, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.font = `${pk.r*1.6}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pk.type === 'energy' ? '✍' : '❤', pk.x, pk.y);
+    ctx.restore();
+  }
+
+  // 绘制粒子
+  for (const p of game.particles) {
+    const alpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * alpha, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // 绘制子弹
+  for (const b of game.bullets) {
+    drawBullet(b.x, b.y, b.r, b.type, b.color, b.angle);
+  }
+
+  // 绘制Boss
+  if (game.boss) drawBoss();
+
+  // 绘制玩家
+  const p = game.player;
+  if (p.invincible === 0 || Math.floor(p.invincible / 6) % 2 === 0) {
+    const glow = game.spellActive;
+    drawLinghuashi(p.x, p.y, p.displayR, p.angle, glow);
+
+    // 碰撞点（弹幕游戏常见设计：显示真实判定圈）
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+    ctx.stroke();
+  }
+
+  // 技能能量条
+  drawEnergyBar();
+}
+
+function drawEnergyBar() {
+  const bx = 20, by = H - 30, bw = W - 40, bh = 10;
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fillRect(bx, by, bw, bh);
+
+  const grad = ctx.createLinearGradient(bx, 0, bx+bw, 0);
+  grad.addColorStop(0, '#8844ff');
+  grad.addColorStop(1, '#cc88ff');
+  ctx.fillStyle = grad;
+  ctx.fillRect(bx, by, bw * (game.energy/100), bh);
+
+  ctx.strokeStyle = 'rgba(200,160,255,0.5)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx, by, bw, bh);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '11px PingFang SC';
+  ctx.textAlign = 'left';
+  ctx.fillText('✍ 画笔能量', bx, by - 4);
+
+  if (game.energy >= 100) {
+    ctx.fillStyle = game.frame%20<10?'#f7b731':'#fff';
+    ctx.textAlign = 'right';
+    ctx.fillText('按 Z / 点击充能 ✨', bx+bw, by - 4);
+  }
+}
+
+// ─────────────────────────────────────────
+// HUD 更新
+// ─────────────────────────────────────────
+function updateHUD() {
+  const p = game.player;
+  let hpStr = '';
+  for (let i = 0; i < p.maxHp; i++) hpStr += i < p.hp ? '❤️' : '🖤';
+  document.getElementById('hp-display').textContent = hpStr;
+  document.getElementById('score-display').textContent = '得分: ' + game.score;
+  const mm = String(Math.floor(game.time/60)).padStart(2,'0');
+  const ss = String(game.time%60).padStart(2,'0');
+  document.getElementById('time-display').textContent = mm+':'+ss;
+}
+
+let stageTimer = null;
+function showStageMsg(text) {
+  const el = document.getElementById('stage-bar');
+  el.textContent = text;
+  el.style.opacity = 1;
+  clearTimeout(stageTimer);
+  stageTimer = setTimeout(() => el.style.opacity = 0, 2500);
+}
+
+// ─────────────────────────────────────────
+// 游戏结束
+// ─────────────────────────────────────────
+function gameOver() {
+  game.over = true;
+  game.running = false;
+  const ov = document.getElementById('overlay');
+  ov.style.display = 'flex';
+  ov.innerHTML = `
+    <h1>💀 阵亡</h1>
+    <div class="score-big">得分: ${game.score}</div>
+    <div class="sub">生存时间: ${String(Math.floor(game.time/60)).padStart(2,'0')}:${String(game.time%60).padStart(2,'0')}<br>达到阶段: ${game.stage}</div>
+    <button class="btn-start" onclick="startGame()">再来一次</button>
+  `;
+}
+
+// ─────────────────────────────────────────
+// 主循环
+// ─────────────────────────────────────────
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function startGame() {
+  initGame();
+  game.running = true;
+  document.getElementById('overlay').style.display = 'none';
+}
+
+// ─────────────────────────────────────────
+// 输入
+// ─────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  game.keys[e.key] = true;
+  if (e.key === 'z' || e.key === 'Z') activateSpell();
+  if (e.key === 'p' || e.key === 'P') {
+    if (game.running) game.paused = !game.paused;
+  }
+  e.preventDefault();
+});
+document.addEventListener('keyup', e => { game.keys[e.key] = false; });
+
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width, scaleY = H / rect.height;
+  game.mouseX = (e.clientX - rect.left) * scaleX;
+  game.mouseY = (e.clientY - rect.top) * scaleY;
+});
+
+canvas.addEventListener('click', e => {
+  activateSpell();
+});
+
+// 触控
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width, scaleY = H / rect.height;
+  const t = e.touches[0];
+  game.touchActive = true;
+  game.touchX = (t.clientX - rect.left) * scaleX;
+  game.touchY = (t.clientY - rect.top) * scaleY;
+}, { passive: false });
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width, scaleY = H / rect.height;
+  const t = e.touches[0];
+  game.touchX = (t.clientX - rect.left) * scaleX;
+  game.touchY = (t.clientY - rect.top) * scaleY;
+}, { passive: false });
+
+canvas.addEventListener('touchend', e => {
+  e.preventDefault();
+  game.touchActive = false;
+  // 单击触发技能
+  if (e.changedTouches.length > 0) activateSpell();
+}, { passive: false });
+
+// ─────────────────────────────────────────
+// 启动
+// ─────────────────────────────────────────
+initGame();
+document.getElementById('btn-start').addEventListener('click', startGame);
+loop();
+</script>
+</body>
+</html>
